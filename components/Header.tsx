@@ -52,10 +52,20 @@ export function Header({
             alt="RKD Logo"
             className="h-8 w-auto object-contain"
           />
-          <div className="flex flex-col">
-            <span className="text-[20px] font-normal tracking-tight text-[#1f1f1f] leading-none font-sans">
-              Gmail
-            </span>
+          <div className="flex flex-col items-start gap-0.5">
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 48 36"
+              className="h-[19px] w-auto"
+              role="img"
+              aria-label="Gmail"
+            >
+              <path fill="#4285F4" d="M3.27 36h7.64V17.45L0 9.27v23.46A3.27 3.27 0 0 0 3.27 36Z" />
+              <path fill="#34A853" d="M37.09 36h7.64A3.27 3.27 0 0 0 48 32.73V9.27l-10.91 8.18V36Z" />
+              <path fill="#FBBC04" d="M37.09 3.27v14.18L48 9.27V4.91A4.91 4.91 0 0 0 40.15.98L37.09 3.27Z" />
+              <path fill="#EA4335" d="M10.91 17.45V3.27L24 13.09 37.09 3.27v14.18L24 27.27 10.91 17.45Z" />
+              <path fill="#C5221F" d="M0 4.91v4.36l10.91 8.18V3.27L7.85.98A4.91 4.91 0 0 0 0 4.91Z" />
+            </svg>
             <span className="text-[11px] font-medium text-[#0b57d0] tracking-wide leading-tight">
               RKD Leads Extractor
             </span>
