@@ -1,7 +1,11 @@
 // AI Smart Signature Extractor using Gemini API + Intelligent Fallback Parser
-// Includes corporate domain research integration
+// Extracts Company, Name, Designation, Phones, Country Code, City, Country & Address
 
-import { extractCompanyFromEmailDomain } from './companyExtractor';
+import { callGeminiJSON } from './geminiClient';
+import {
+  extractCompanyFromEmailDomain,
+  extractLocationHeuristic,
+} from './companyExtractor';
 
 export interface ExtractedSignatureData {
   companyName: string;
@@ -11,14 +15,25 @@ export interface ExtractedSignatureData {
   designation: string;
   firstName?: string;
   lastName?: string;
+  city: string;
+  country: string;
+  address: string;
+}
+
+export interface SignatureExtractionContext {
+  fullReplyText?: string;
+  fromHeader?: string;
 }
 
 export async function extractDetailsFromSignature(
   signatureText: string,
-  fallbackEmail?: string
+  fallbackEmail?: string,
+  context: SignatureExtractionContext = {}
 ): Promise<ExtractedSignatureData> {
-  // If signature is empty, try extracting company name from recipient email domain
-  if (!signatureText || !signatureText.trim()) {
+  const cleanSig = (signatureText || '').replace(/\[image:[^\]]*\]/gi, '').trim();
+  const cleanReply = (context.fullReplyText || '').replace(/\[image:[^\]]*\]/gi, '').trim();
+
+  if (!cleanSig && !cleanReply) {
     let companyName = '';
     if (fallbackEmail) {
       try {
@@ -37,87 +52,96 @@ export async function extractDetailsFromSignature(
       mobileNumber: '',
       secondaryMobileNumber: '',
       designation: '',
+      city: '',
+      country: '',
+      address: '',
     };
   }
 
   let result: ExtractedSignatureData | null = null;
 
-  // 1. Try Gemini API if GEMINI_API_KEY is configured in Environment Variables
-  const geminiKey = process.env.GEMINI_API_KEY;
+  // 1. Try Gemini AI with full signature + cleaned reply context
+  const promptPayload = [
+    cleanSig ? `EMAIL SIGNATURE:\n"""\n${cleanSig}\n"""` : '',
+    cleanReply && cleanReply !== cleanSig
+      ? `FULL CLEANED REPLY BODY:\n"""\n${cleanReply.slice(0, 2500)}\n"""`
+      : '',
+    context.fromHeader ? `FROM HEADER: ${context.fromHeader}` : '',
+    fallbackEmail ? `RECIPIENT EMAIL: ${fallbackEmail}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
-  if (geminiKey) {
-    try {
-      const prompt = `You are an expert at extracting business contact information from email signatures.
-Analyze this email signature:
-"""
-${signatureText}
-"""
+  const aiParsed = await callGeminiJSON<Partial<ExtractedSignatureData>>(
+    `You are an expert B2B contact intelligence parser. Extract business contact details from the recipient's email reply/signature below.
 
-Extract the following fields accurately and return ONLY a JSON object with these exact keys:
+${promptPayload}
+
+Rules:
+- "designation" MUST be the person's job title/role (e.g., "Director", "CEO", "Sales Manager", "Head of IT"). NEVER put a street address or company name into "designation".
+- "address" MUST be the physical office/street address if present (exclude icons/markers like "[image: address]").
+- "city" and "country" MUST be extracted from the address or location mentions (e.g., for "#262-263, Sector 29 Part 2, HUDA, Panipat, 132103, Haryana, India", city is "Panipat", country is "India").
+- "countryCode" MUST include the "+" symbol (e.g., "+91") when a phone number is present.
+- "mobileNumber" and "secondaryMobileNumber" should NOT repeat the country code prefix.
+- Return ONLY a raw JSON object with these exact keys (use "" for missing fields):
 {
-  "companyName": "name of the company or organization",
-  "countryCode": "e.g. +91 or +1 (include the + symbol)",
-  "mobileNumber": "primary phone/mobile number (without country code)",
-  "secondaryMobileNumber": "secondary phone/mobile number if present, otherwise empty string",
-  "designation": "job title or designation",
-  "firstName": "first name of the person if present",
-  "lastName": "last name of the person if present"
-}
-Do not include markdown or backticks, return only raw valid JSON.`;
+  "companyName": "",
+  "firstName": "",
+  "lastName": "",
+  "designation": "",
+  "countryCode": "",
+  "mobileNumber": "",
+  "secondaryMobileNumber": "",
+  "city": "",
+  "country": "",
+  "address": ""
+}`,
+    { temperature: 0.1, maxOutputTokens: 500 }
+  );
 
-      const models = ['gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-2.0-flash'];
-      for (const model of models) {
-        try {
-          const res = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [{ parts: [{ text: prompt }] }],
-                generationConfig: {
-                  responseMimeType: 'application/json',
-                  temperature: 0.1,
-                },
-              }),
-            }
-          );
-
-          if (res.ok) {
-            const data = await res.json();
-            const textResponse = data.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (textResponse) {
-              const cleaned = textResponse.replace(/^```json\s*|\s*```$/g, '').trim();
-              const parsed = JSON.parse(cleaned);
-              const mobile = parsed.mobileNumber || '';
-              const secondaryMobile = parsed.secondaryMobileNumber || '';
-              result = {
-                companyName: parsed.companyName || '',
-                countryCode: (mobile || secondaryMobile) ? (parsed.countryCode || '+91') : '',
-                mobileNumber: mobile,
-                secondaryMobileNumber: secondaryMobile,
-                designation: parsed.designation || '',
-                firstName: parsed.firstName || '',
-                lastName: parsed.lastName || '',
-              };
-              break;
-            }
-          }
-        } catch {
-          // Model try next
-        }
-      }
-    } catch (apiErr) {
-      console.warn('Gemini API call failed, switching to smart regex heuristic:', apiErr);
-    }
+  if (aiParsed) {
+    const mobile = (aiParsed.mobileNumber || '').trim();
+    const secondaryMobile = (aiParsed.secondaryMobileNumber || '').trim();
+    result = {
+      companyName: (aiParsed.companyName || '').trim(),
+      countryCode:
+        mobile || secondaryMobile
+          ? (aiParsed.countryCode || '+91').trim()
+          : '',
+      mobileNumber: mobile,
+      secondaryMobileNumber: secondaryMobile,
+      designation: (aiParsed.designation || '').trim(),
+      firstName: (aiParsed.firstName || '').trim(),
+      lastName: (aiParsed.lastName || '').trim(),
+      city: (aiParsed.city || '').trim(),
+      country: (aiParsed.country || '').trim(),
+      address: (aiParsed.address || '').trim(),
+    };
   }
 
-  // 2. Intelligent Rule-based NLP Parser (Instant, 100% Reliable & Zero Quota/Billing Dependencies)
+  // 2. Intelligent Rule-based Heuristic Parser (Instant & Reliable Fallback + Cross-fill)
+  const heuristic = parseSignatureHeuristic(cleanSig || cleanReply, fallbackEmail);
   if (!result) {
-    result = parseSignatureHeuristic(signatureText);
+    result = heuristic;
+  } else {
+    // Fill any field Gemini left blank using heuristic
+    if (!result.companyName && heuristic.companyName) result.companyName = heuristic.companyName;
+    if (!result.designation && heuristic.designation) result.designation = heuristic.designation;
+    if (!result.mobileNumber && heuristic.mobileNumber) result.mobileNumber = heuristic.mobileNumber;
+    if (!result.secondaryMobileNumber && heuristic.secondaryMobileNumber) {
+      result.secondaryMobileNumber = heuristic.secondaryMobileNumber;
+    }
+    if (!result.countryCode && heuristic.countryCode && (result.mobileNumber || result.secondaryMobileNumber)) {
+      result.countryCode = heuristic.countryCode;
+    }
+    if (!result.city && heuristic.city) result.city = heuristic.city;
+    if (!result.country && heuristic.country) result.country = heuristic.country;
+    if (!result.address && heuristic.address) result.address = heuristic.address;
+    if (!result.firstName && heuristic.firstName) result.firstName = heuristic.firstName;
+    if (!result.lastName && heuristic.lastName) result.lastName = heuristic.lastName;
   }
 
-  // 3. Fallback: If companyName is still empty, extract from recipient email domain!
+  // 3. Fallback: If companyName is still empty, extract from recipient email domain
   if ((!result.companyName || !result.companyName.trim()) && fallbackEmail) {
     try {
       const domainResult = await extractCompanyFromEmailDomain(fallbackEmail);
@@ -132,42 +156,64 @@ Do not include markdown or backticks, return only raw valid JSON.`;
   return result;
 }
 
-function parseSignatureHeuristic(text: string): ExtractedSignatureData {
-  const lines = text
+const DESIGNATION_REGEX =
+  /\b(managing\s+director|executive\s+director|director|chief\s+\w+\s+officer|ceo|cto|cfo|coo|cmo|cio|founder|co-founder|owner|proprietor|president|vice\s+president|vp|avp|general\s+manager|assistant\s+manager|senior\s+manager|manager|head\s+of\s+[\w\s&]+|head|team\s+lead|lead|executive|officer|specialist|consultant|engineer|developer|architect|designer|analyst|associate|coordinator|supervisor)\b/i;
+
+const COMPANY_SUFFIX_REGEX =
+  /\b(pvt\.?\s*ltd\.?|private\s+limited|ltd\.?|limited|llp|inc\.?|incorporated|corp\.?|corporation|enterprises|furnishings|technologies|solutions|group|industries|co\.|exports|textiles|mills|logistics|international|services|systems|studios|labs)\b/i;
+
+const ADDRESS_LIKELY_REGEX =
+  /(#\d+|sector\s+\d+|plot\s*(no\.?)?|road|street|floor|tower|building|complex|industrial|huda|phase|nagar|vihar|colony|\b\d{6}\b)/i;
+
+export function parseSignatureHeuristic(
+  text: string,
+  fallbackEmail = ''
+): ExtractedSignatureData {
+  const cleanedText = (text || '').replace(/\[image:[^\]]*\]/gi, '').trim();
+  const lines = cleanedText
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => Boolean(l) && l !== '--');
+    .filter((l) => Boolean(l) && !/^[-_─═]{2,}$/.test(l));
 
-  let countryCode = '+91';
+  let countryCode = '';
   const phones: string[] = [];
 
-  // Extract phone numbers and country code
+  // 1. Extract phone numbers & country code (avoid matching 6-digit PIN codes or street numbers)
   for (const line of lines) {
-    const matches = line.match(/\+?\d[\d\s.-]{7,}\d/g);
+    // Strip 6-digit PIN codes surrounded by commas/spaces before phone scanning
+    const lineForPhone = line.replace(/,\s*\d{6}\b/g, '');
+    const matches = lineForPhone.match(/(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{2,5}\)?[\s.-]?)?\d{4,5}[\s.-]?\d{4,6}/g);
     if (matches) {
       for (const m of matches) {
         const clean = m.trim();
         const ccMatch = clean.match(/^(\+\d{1,3})/);
         if (ccMatch) countryCode = ccMatch[1];
-        const numOnly = clean.replace(/^\+\d{1,3}/, '').replace(/[\s.-]/g, '');
-        if (numOnly.length >= 8 && !phones.includes(numOnly)) {
-          phones.push(numOnly);
+
+        let digits = clean.replace(/\D/g, '');
+        if (ccMatch) {
+          const ccDigits = ccMatch[1].replace(/\D/g, '');
+          digits = digits.slice(ccDigits.length);
+        } else if (digits.length === 12 && digits.startsWith('91')) {
+          countryCode = countryCode || '+91';
+          digits = digits.slice(2);
+        }
+
+        if (digits.length >= 8 && digits.length <= 12 && !phones.includes(digits)) {
+          phones.push(digits);
         }
       }
     }
   }
 
-  // Extract Company Name
+  // 2. Extract Company Name
   let companyName = '';
   for (const line of lines) {
-    if (
-      /(pvt\s*ltd|ltd|limited|inc|corp|enterprises|furnishings|technologies|solutions|group|industries|private\s*limited|co\.|exports|textiles|mills)/i.test(
-        line
-      )
-    ) {
+    if (ADDRESS_LIKELY_REGEX.test(line) && !COMPANY_SUFFIX_REGEX.test(line)) continue;
+    if (COMPANY_SUFFIX_REGEX.test(line)) {
       if (line.includes('|')) {
-        const parts = line.split('|');
-        companyName = parts[parts.length - 1].trim();
+        const parts = line.split('|').map((p) => p.trim());
+        const compPart = parts.find((p) => COMPANY_SUFFIX_REGEX.test(p)) || parts[parts.length - 1];
+        companyName = compPart;
       } else {
         companyName = line.trim();
       }
@@ -175,31 +221,55 @@ function parseSignatureHeuristic(text: string): ExtractedSignatureData {
     }
   }
 
-  // Extract Designation
+  // 3. Extract Designation (never pick an address line, email, or URL)
   let designation = '';
   for (const line of lines) {
     if (
-      /(expert|manager|executive|director|lead|developer|engineer|officer|specialist|consultant|founder|ceo|cto|cfo|head|partner|designer|analyst|associate|supervisor)/i.test(
-        line
-      ) &&
-      !/(pvt|ltd|limited|inc|corp|furnishings)/i.test(line)
+      line.includes('@') ||
+      /https?:\/\/|www\./i.test(line) ||
+      ADDRESS_LIKELY_REGEX.test(line)
     ) {
+      continue;
+    }
+
+    if (line.includes('|')) {
+      const parts = line.split('|').map((p) => p.trim());
+      const desPart = parts.find(
+        (p) => DESIGNATION_REGEX.test(p) && !COMPANY_SUFFIX_REGEX.test(p)
+      );
+      if (desPart) {
+        designation = desPart;
+        break;
+      }
+    } else if (DESIGNATION_REGEX.test(line) && !COMPANY_SUFFIX_REGEX.test(line) && line.length <= 70) {
       designation = line.trim();
       break;
     }
   }
 
-  // Extract First & Last Name if first line is a person name
+  // 4. Extract Address, City, Country
+  const loc = extractLocationHeuristic(cleanedText, fallbackEmail.split('@')[1] || '');
+
+  // 5. Extract First & Last Name
   let firstName = '';
   let lastName = '';
-  if (lines.length > 0) {
-    const firstLine = lines[0].replace(/^(mr\.|mrs\.|ms\.|dr\.)\s*/i, '').trim();
-    if (!firstLine.includes('@') && !firstLine.includes('http') && !/\d/.test(firstLine)) {
-      const nameParts = firstLine.split(/\s+/).filter(Boolean);
-      if (nameParts.length >= 2) {
+  for (const line of lines.slice(0, 4)) {
+    const candidate = line.replace(/^(mr\.|mrs\.|ms\.|dr\.)\s*/i, '').trim();
+    if (
+      candidate &&
+      !candidate.includes('@') &&
+      !candidate.includes('http') &&
+      !/\d/.test(candidate) &&
+      !DESIGNATION_REGEX.test(candidate) &&
+      !COMPANY_SUFFIX_REGEX.test(candidate) &&
+      !/^(thanks|thank you|regards|best|warm|kind|hello|hi|dear)/i.test(candidate)
+    ) {
+      const nameParts = candidate.split(/\s+/).filter(Boolean);
+      if (nameParts.length >= 2 && nameParts.length <= 4) {
         firstName = nameParts[0];
         lastName = nameParts.slice(1).join(' ');
-      } else if (nameParts.length === 1) {
+        break;
+      } else if (nameParts.length === 1 && !firstName) {
         firstName = nameParts[0];
       }
     }
@@ -210,11 +280,14 @@ function parseSignatureHeuristic(text: string): ExtractedSignatureData {
 
   return {
     companyName,
-    countryCode: (primaryMobile || secMobile) ? countryCode : '',
+    countryCode: primaryMobile || secMobile ? countryCode || '+91' : '',
     mobileNumber: primaryMobile,
     secondaryMobileNumber: secMobile,
     designation,
     firstName,
     lastName,
+    city: loc.city,
+    country: loc.country,
+    address: loc.address,
   };
 }

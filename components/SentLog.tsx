@@ -5,7 +5,7 @@ import {
   RefreshCw, Search, Mail, Send, ChevronLeft, ChevronRight,
   CheckCircle2, Copy, Check, Sparkles, Phone, Building2,
   Paperclip, Eye, X, CornerUpLeft, MessageSquare, Clock,
-  UserCheck, AlertCircle, Loader2, CopyPlus, ExternalLink, Download
+  UserCheck, AlertCircle, Loader2, CopyPlus, ExternalLink, Download, MapPin
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { clsx } from 'clsx';
@@ -31,6 +31,7 @@ interface SentLogProps {
   onRefresh: () => void;
   onComposeClick: () => void;
   onUseTemplate?: (template: { subject: string; body: string }) => void;
+  externalSearch?: string;
 }
 
 export interface ParsedAttachment {
@@ -82,7 +83,7 @@ function formatSentDate(val?: string): string {
   return clean;
 }
 
-export function SentLog({ records, loading, onRefresh, onComposeClick, onUseTemplate }: SentLogProps) {
+export function SentLog({ records, loading, onRefresh, onComposeClick, onUseTemplate, externalSearch = '' }: SentLogProps) {
   const [search, setSearch] = useState('');
   const [filterTab, setFilterTab] = useState<'all' | 'replied' | 'pending'>('all');
   const [currentPage, setCurrentPage] = useState(1);
@@ -253,7 +254,7 @@ export function SentLog({ records, loading, onRefresh, onComposeClick, onUseTemp
   const pendingRecords = records.filter((r) => !r.signature || !r.signature.trim());
 
   const filtered = records.filter((r) => {
-    const q = search.toLowerCase();
+    const q = (search || externalSearch).toLowerCase().trim();
     const matchesSearch =
       !q ||
       r.firstName.toLowerCase().includes(q) ||
@@ -265,6 +266,10 @@ export function SentLog({ records, loading, onRefresh, onComposeClick, onUseTemp
       (r.messageBody && r.messageBody.toLowerCase().includes(q)) ||
       (r.companyName && r.companyName.toLowerCase().includes(q)) ||
       (r.designation && r.designation.toLowerCase().includes(q)) ||
+      (r.city && r.city.toLowerCase().includes(q)) ||
+      (r.country && r.country.toLowerCase().includes(q)) ||
+      (r.address && r.address.toLowerCase().includes(q)) ||
+      (r.ccCompanyName && r.ccCompanyName.toLowerCase().includes(q)) ||
       (r.mobileNumber && r.mobileNumber.includes(q));
 
     if (!matchesSearch) return false;
@@ -480,7 +485,7 @@ export function SentLog({ records, loading, onRefresh, onComposeClick, onUseTemp
                       onClick={() => setSelectedEmail(rec)}
                     >
                       <td className="py-3 px-3 text-center text-[#747775] font-mono text-[11px]">
-                        {(currentPage - 1) * pageSize + i + 1}
+                        {rec.sNo || ((currentPage - 1) * pageSize + i + 1)}
                       </td>
 
                       {/* Reply Status Badge */}
@@ -571,15 +576,26 @@ export function SentLog({ records, loading, onRefresh, onComposeClick, onUseTemp
                         )}
                       </td>
 
-                      {/* Company & Designation */}
-                      <td className="py-3 px-3 max-w-[160px]">
+                      {/* Company, Designation & Location */}
+                      <td className="py-3 px-3 max-w-[190px]">
                         {rec.companyName ? (
-                          <div className="inline-flex items-center gap-1 font-medium text-[#1f1f1f] truncate max-w-[150px]">
+                          <div className="inline-flex items-center gap-1 font-medium text-[#1f1f1f] truncate max-w-[180px]">
                             <Building2 size={12} className="text-[#0b57d0] flex-shrink-0" />
                             <span className="truncate">{rec.companyName}</span>
                           </div>
                         ) : (
                           <span className="text-[#c4c7cc] italic">—</span>
+                        )}
+                        {rec.designation && (
+                          <div className="text-[11px] text-[#444746] truncate">
+                            {rec.designation}
+                          </div>
+                        )}
+                        {(rec.city || rec.country) && (
+                          <div className="text-[10px] text-[#747775] flex items-center gap-1 truncate">
+                            <MapPin size={10} className="flex-shrink-0" />
+                            <span className="truncate">{[rec.city, rec.country].filter(Boolean).join(', ')}</span>
+                          </div>
                         )}
                         {rec.mobileNumber && (
                           <div className="text-[11px] text-[#1e8e3e] font-mono flex items-center gap-1 mt-0.5">
@@ -760,7 +776,7 @@ export function SentLog({ records, loading, onRefresh, onComposeClick, onUseTemp
                   </div>
                 )}
 
-                {(selectedEmail.companyName || selectedEmail.mobileNumber || selectedEmail.designation) && (
+                {(selectedEmail.companyName || selectedEmail.mobileNumber || selectedEmail.designation || selectedEmail.city || selectedEmail.country || selectedEmail.address || selectedEmail.ccCompanyName) && (
                   <div className="pt-2 border-t border-[#e0e2e6] grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[#1f1f1f]">
                     {selectedEmail.companyName && (
                       <div className="flex items-center gap-1.5">
@@ -784,6 +800,24 @@ export function SentLog({ records, loading, onRefresh, onComposeClick, onUseTemp
                       <div className="flex items-center gap-1.5">
                         <Phone size={13} className="text-[#1e8e3e]" />
                         <span>2nd Phone: <strong>{selectedEmail.secondaryMobileNumber}</strong></span>
+                      </div>
+                    )}
+                    {(selectedEmail.city || selectedEmail.country) && (
+                      <div className="flex items-center gap-1.5">
+                        <MapPin size={13} className="text-[#0b57d0]" />
+                        <span>Location: <strong>{[selectedEmail.city, selectedEmail.country].filter(Boolean).join(', ')}</strong></span>
+                      </div>
+                    )}
+                    {selectedEmail.address && (
+                      <div className="flex items-start gap-1.5 sm:col-span-2">
+                        <MapPin size={13} className="text-[#747775] mt-0.5 flex-shrink-0" />
+                        <span>Address: <strong>{selectedEmail.address}</strong></span>
+                      </div>
+                    )}
+                    {selectedEmail.ccCompanyName && (
+                      <div className="flex items-start gap-1.5 sm:col-span-2">
+                        <Building2 size={13} className="text-[#747775] mt-0.5 flex-shrink-0" />
+                        <span>CC Company: <strong>{selectedEmail.ccCompanyName}</strong></span>
                       </div>
                     )}
                   </div>

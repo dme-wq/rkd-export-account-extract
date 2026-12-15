@@ -19,6 +19,7 @@ export type ToastType = {
 
 export type SentRecord = {
   id: number;
+  sNo?: string;
   firstName: string;
   lastName: string;
   emailTo: string;
@@ -30,6 +31,9 @@ export type SentRecord = {
   mobileNumber?: string;
   secondaryMobileNumber?: string;
   designation?: string;
+  city?: string;
+  country?: string;
+  address?: string;
   subject?: string;
   messageBody?: string;
   attachments?: string;
@@ -37,6 +41,7 @@ export type SentRecord = {
   senderEmail?: string;
   mailId?: string;
   attachmentLink?: string;
+  ccCompanyName?: string;
 };
 
 export default function Home() {
@@ -232,6 +237,7 @@ export default function Home() {
                 onRefresh={fetchRecords}
                 onComposeClick={() => setIsComposeOpen(true)}
                 onUseTemplate={handleUseTemplate}
+                externalSearch={searchQuery}
               />
             </div>
 

@@ -752,7 +752,7 @@ export function ComposeWindow({
                     }}
                     placeholder=""
                     className="w-32 bg-white border border-[#dadce0] focus:border-[#0b57d0] rounded px-2.5 py-1 text-xs text-[#1f1f1f] font-medium outline-none shadow-2xs"
-                    title="First Name (Logs to Google Sheet Column A)"
+                    title="First Name (Logs to Google Sheet Column C)"
                   />
                   <input
                     type="text"
@@ -763,7 +763,7 @@ export function ComposeWindow({
                     }}
                     placeholder=""
                     className="w-32 bg-white border border-[#dadce0] focus:border-[#0b57d0] rounded px-2.5 py-1 text-xs text-[#1f1f1f] font-medium outline-none shadow-2xs"
-                    title="Last Name (Logs to Google Sheet Column B)"
+                    title="Last Name (Logs to Google Sheet Column D)"
                   />
 
                   {isLookingUpName && (

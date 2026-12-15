@@ -4,11 +4,20 @@ import { authOptions } from '@/app/api/auth/[...nextauth]/route';
 import { google } from 'googleapis';
 import { getGoogleOAuth2Client } from '@/lib/googleAuth';
 import { extractNameFromEmail } from '@/lib/nameExtractor';
-import { extractDetailsFromSignature, ExtractedSignatureData } from '@/lib/aiSignatureExtractor';
-import { extractCompanyFromEmailDomain } from '@/lib/companyExtractor';
-import { extractBodyFromMessage, extractSignatureFromReply } from '@/lib/gmailReplyExtractor';
-import { isSenderSignature, sanitizeRecipientData } from '@/lib/signatureValidator';
+import { formatCcCompaniesSummary } from '@/lib/companyExtractor';
+import { researchLeadProfile } from '@/lib/leadResearchAgent';
+import { sanitizeRecipientData } from '@/lib/signatureValidator';
 import { uploadAttachmentsToDrive } from '@/lib/driveUploader';
+import {
+  computeNextSerialNumber,
+  getSpreadsheetId,
+  leadDataToSheetRow,
+  resolveTargetSheetTitle,
+  SHEET_COL,
+  SHEET_HEADER_RANGE,
+  SHEET_HEADERS,
+  SHEET_RANGE_ALL,
+} from '@/lib/sheetSchema';
 
 export interface EmailAttachmentPayload {
   filename: string;
@@ -45,7 +54,6 @@ export async function POST(req: NextRequest) {
       inReplyTo,
     } = body;
 
-    // Normalize recipients
     const toList = normalizeEmailList(to);
     const ccList = normalizeEmailList(cc);
     const bccList = normalizeEmailList(bcc);
@@ -62,49 +70,35 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Email body is required.' }, { status: 400 });
     }
 
-    // Initialize authenticated Google clients with automatic token refresh
     const oauth2Client = getGoogleOAuth2Client(session);
     const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
     const sheets = google.sheets({ version: 'v4', auth: oauth2Client });
-    const spreadsheetId = process.env.SPREADSHEET_ID || '1sfIboMW5CYT9v8EjbFNyx5gJhgRoXBABMwOMpLQX9XM';
+    const spreadsheetId = getSpreadsheetId();
     const userEmail = session.user?.email || 'me';
+    const userName = (session.user?.name || '').trim();
     const primaryRecipient = toList[0];
 
-    // =========================================================================
-    // 🛑 1. DUPLICATE EMAIL CHECK: PREVENT SENDING TO ALREADY MAILED RECIPIENTS
-    // (Bypassed if user is sending a Reply in an existing conversation/lead)
-    // =========================================================================
-    let targetSheet = 'Gmail';
-    if (!isReply) {
-      try {
-        const meta = await sheets.spreadsheets.get({ spreadsheetId });
-        const sheetsList = meta.data.sheets || [];
-        const foundSheet = sheetsList.find(
-          (s) => s.properties?.title?.toLowerCase() === 'gmail'
-        );
-        if (foundSheet && foundSheet.properties?.title) {
-          targetSheet = foundSheet.properties.title;
-        } else if (sheetsList[0]?.properties?.title) {
-          targetSheet = sheetsList[0].properties.title;
-        }
-      } catch (e) {
-        console.warn('Could not inspect sheet titles for duplicate check:', e);
-      }
+    const targetSheet = await resolveTargetSheetTitle(sheets, spreadsheetId);
 
-      try {
-        const existingSheetData = await sheets.spreadsheets.values.get({
-          spreadsheetId,
-          range: `${targetSheet}!C2:P`,
-        });
-        const existingRows = existingSheetData.data.values || [];
+    // =========================================================================
+    // 1. FETCH SHEET ONCE FOR DUPLICATE EMAIL CHECK & AUTO S.NO CALCULATION
+    // =========================================================================
+    let sheetRows: string[][] = [];
+    try {
+      const existingSheetData = await sheets.spreadsheets.values.get({
+        spreadsheetId,
+        range: `${targetSheet}!${SHEET_RANGE_ALL}`,
+      });
+      sheetRows = (existingSheetData.data.values || []) as string[][];
+
+      if (!isReply) {
         const existingEmailSet = new Set<string>();
         const currentUser = userEmail.toLowerCase().trim();
 
-        for (const row of existingRows) {
-          const recipientCol = row[0]; // Col C
-          const senderCol = (row[13] || '').trim().toLowerCase(); // Col P (index 13 in C:P)
+        for (const row of sheetRows.slice(1)) {
+          const recipientCol = row[SHEET_COL.RECEIVER_EMAIL];
+          const senderCol = (row[SHEET_COL.SENDER_EMAIL] || '').trim().toLowerCase();
 
-          // Only check duplicate if it was previously sent by THIS user
           const isSentByThisUser = senderCol
             ? senderCol === currentUser
             : currentUser === 'dme@rkd.in';
@@ -129,65 +123,22 @@ export async function POST(req: NextRequest) {
             );
           }
         }
-      } catch (dupCheckErr) {
-        console.warn('Warning during duplicate email check:', dupCheckErr);
       }
+    } catch (dupCheckErr) {
+      console.warn('Warning during sheet read/duplicate check:', dupCheckErr);
     }
 
-    // 1. Recipient Signature & Company Extraction (Outbound mail: Recipient signature is empty until recipient replies!)
-    let recipientSignature = '';
-    let aiExtracted: ExtractedSignatureData = {
-      companyName: '',
-      countryCode: '',
-      mobileNumber: '',
-      secondaryMobileNumber: '',
-      designation: '',
-      firstName: '',
-      lastName: '',
-    };
-
-    const userName = (session.user?.name || '').trim();
-
-    // Auto-extract Company Name from recipient email domain if it's a corporate email (e.g. name@rkdyeing.com -> RK Dyeing)
-    try {
-      const domainExtract = await extractCompanyFromEmailDomain(primaryRecipient);
-      if (domainExtract.companyName) {
-        aiExtracted.companyName = domainExtract.companyName;
-      }
-    } catch (domErr) {
-      console.warn('Domain company extraction notice:', domErr);
-    }
-
-    // Strictly sanitize recipient data to prevent ANY sender company leaking to the sheet:
-    const sanitized = sanitizeRecipientData(
-      {
-        signature: recipientSignature,
-        companyName: aiExtracted.companyName,
-        countryCode: aiExtracted.countryCode,
-        mobileNumber: aiExtracted.mobileNumber,
-        secondaryMobileNumber: aiExtracted.secondaryMobileNumber,
-        designation: aiExtracted.designation,
-      },
-      userEmail,
-      userName
-    );
-
-    recipientSignature = sanitized.signature || '';
-    aiExtracted.companyName = sanitized.companyName || '';
-    aiExtracted.countryCode = sanitized.countryCode || '';
-    aiExtracted.mobileNumber = sanitized.mobileNumber || '';
-    aiExtracted.secondaryMobileNumber = sanitized.secondaryMobileNumber || '';
-    aiExtracted.designation = sanitized.designation || '';
-
-    // Determine First & Last Name
+    // 2. Determine First & Last Name
     let finalFirstName = (firstName || '').trim();
     let finalLastName = (lastName || '').trim();
 
-    // Query Gmail/People API if name is missing
-    if (!finalFirstName || !finalLastName || finalFirstName.toLowerCase() === primaryRecipient.split('@')[0].toLowerCase()) {
+    if (
+      !finalFirstName ||
+      !finalLastName ||
+      finalFirstName.toLowerCase() === primaryRecipient.split('@')[0].toLowerCase()
+    ) {
       const actualGoogleName = await resolveActualGoogleName({
         gmail,
-        oauth2Client,
         email: primaryRecipient,
       });
 
@@ -195,17 +146,63 @@ export async function POST(req: NextRequest) {
       if (actualGoogleName.lastName) finalLastName = actualGoogleName.lastName;
     }
 
-    // Fallback if still empty
     if (!finalFirstName && !finalLastName) {
-      if (aiExtracted.firstName || aiExtracted.lastName) {
-        finalFirstName = aiExtracted.firstName || '';
-        finalLastName = aiExtracted.lastName || '';
-      } else {
-        const extracted = extractNameFromEmail(primaryRecipient);
-        finalFirstName = extracted.firstName;
-        finalLastName = extracted.lastName;
-      }
+      const extracted = extractNameFromEmail(primaryRecipient);
+      finalFirstName = extracted.firstName;
+      finalLastName = extracted.lastName;
     }
+
+    // 3. Run AI Lead Research Agent (Domain Website + LinkedIn/Web Cross-Verify) & CC Company Research in parallel
+    const [leadResearch, ccCompanyName] = await Promise.all([
+      researchLeadProfile({
+        email: primaryRecipient,
+        firstName: finalFirstName,
+        lastName: finalLastName,
+        enableExternalResearch: true,
+      }).catch((err) => {
+        console.warn('Lead research notice:', err);
+        return {
+          companyName: '',
+          countryCode: '',
+          mobileNumber: '',
+          secondaryMobileNumber: '',
+          designation: '',
+          firstName: finalFirstName,
+          lastName: finalLastName,
+          city: '',
+          country: '',
+          address: '',
+          researchSources: [],
+        };
+      }),
+      ccList.length > 0
+        ? formatCcCompaniesSummary(ccList).catch((err) => {
+            console.warn('CC company research notice:', err);
+            return '';
+          })
+        : Promise.resolve(''),
+    ]);
+
+    if (leadResearch.firstName && !finalFirstName) finalFirstName = leadResearch.firstName;
+    if (leadResearch.lastName && !finalLastName) finalLastName = leadResearch.lastName;
+
+    // Strictly sanitize recipient data to prevent sender personal info from leaking
+    const sanitized = sanitizeRecipientData(
+      {
+        signature: '',
+        companyName: leadResearch.companyName,
+        countryCode: leadResearch.countryCode,
+        mobileNumber: leadResearch.mobileNumber,
+        secondaryMobileNumber: leadResearch.secondaryMobileNumber,
+        designation: leadResearch.designation,
+        city: leadResearch.city,
+        country: leadResearch.country,
+        address: leadResearch.address,
+      },
+      userEmail,
+      userName,
+      primaryRecipient
+    );
 
     // Build raw MIME RFC 2822 email with optional attachments
     const rawEncodedEmail = buildRawEmailWithAttachments({
@@ -219,7 +216,7 @@ export async function POST(req: NextRequest) {
       inReplyTo,
     });
 
-    // 2. Send the email via Gmail API
+    // 4. Send the email via Gmail API
     let messageId: string | undefined;
     let sentThreadId: string | undefined;
     try {
@@ -254,7 +251,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Log to Google Sheets (Col A to O with Subject, Message & Attachments)
+    // 5. Log to Google Sheets (Columns A to W with auto S.No & AI enriched fields)
     let sheetsSuccess = false;
     let sheetNote = '';
 
@@ -271,11 +268,13 @@ export async function POST(req: NextRequest) {
       .replace(/&gt;/g, '>')
       .trim();
 
-    const attachmentSummary = attachments && attachments.length > 0
-      ? attachments.map((a: EmailAttachmentPayload) => `${a.filename} (${formatAttachmentSize(a.size)})`).join(', ')
-      : '';
+    const attachmentSummary =
+      attachments && attachments.length > 0
+        ? attachments
+            .map((a: EmailAttachmentPayload) => `${a.filename} (${formatAttachmentSize(a.size)})`)
+            .join(', ')
+        : '';
 
-    // Upload attachments to Google Drive folder and get shareable links
     let attachmentDriveLink = '';
     if (attachments && attachments.length > 0) {
       try {
@@ -303,26 +302,55 @@ export async function POST(req: NextRequest) {
     });
 
     try {
-      await logToSheets({
-        oauth2Client,
+      // Ensure headers exist if sheet is empty
+      const headerRow = sheetRows[0];
+      if (!headerRow || headerRow.length < SHEET_HEADERS.length) {
+        await sheets.spreadsheets.values.update({
+          spreadsheetId,
+          range: `${targetSheet}!${SHEET_HEADER_RANGE}`,
+          valueInputOption: 'USER_ENTERED',
+          requestBody: {
+            values: [SHEET_HEADERS],
+          },
+        });
+      }
+
+      const nextSNo = computeNextSerialNumber(sheetRows);
+
+      const rowValues = leadDataToSheetRow({
+        sNo: nextSNo,
+        companyName: sanitized.companyName || '',
         firstName: finalFirstName,
         lastName: finalLastName,
+        designation: sanitized.designation || '',
         emailTo: toList.join(', '),
+        countryCode: sanitized.countryCode || '',
+        mobileNumber: sanitized.mobileNumber || '',
+        city: sanitized.city || '',
+        country: sanitized.country || '',
+        address: sanitized.address || '',
         ccEmails: ccList.join(', '),
         bccEmails: bccList.join(', '),
-        signature: recipientSignature,
-        companyName: aiExtracted.companyName,
-        countryCode: aiExtracted.countryCode,
-        mobileNumber: aiExtracted.mobileNumber,
-        secondaryMobileNumber: aiExtracted.secondaryMobileNumber,
-        designation: aiExtracted.designation,
+        signature: '',
+        secondaryMobileNumber: sanitized.secondaryMobileNumber || '',
         subject: subject.trim(),
         messageBody: cleanMessageText,
         attachments: attachmentSummary,
         sentAt,
         senderEmail: userEmail,
-        messageId: messageId || '',
+        mailId: messageId || '',
         attachmentLink: attachmentDriveLink,
+        ccCompanyName: ccCompanyName || '',
+      });
+
+      await sheets.spreadsheets.values.append({
+        spreadsheetId,
+        range: `${targetSheet}!${SHEET_RANGE_ALL}`,
+        valueInputOption: 'USER_ENTERED',
+        insertDataOption: 'INSERT_ROWS',
+        requestBody: {
+          values: [rowValues],
+        },
       });
       sheetsSuccess = true;
     } catch (sheetErr: unknown) {
@@ -337,18 +365,24 @@ export async function POST(req: NextRequest) {
       threadId: sentThreadId,
       emailSent: true,
       sheetsLogged: sheetsSuccess,
-      message: isReply ? 'Reply sent successfully in this conversation!' : (sheetNote || 'Email sent and recipient details logged to Google Sheets with AI Smart Extraction!'),
+      message: isReply
+        ? 'Reply sent successfully in this conversation!'
+        : sheetNote || 'Email sent and recipient details logged to Google Sheets with AI Smart Extraction!',
       lead: {
         firstName: finalFirstName,
         lastName: finalLastName,
         emailTo: toList.join(', '),
         ccEmails: ccList.join(', '),
         bccEmails: bccList.join(', '),
-        companyName: aiExtracted.companyName,
-        countryCode: aiExtracted.countryCode,
-        mobileNumber: aiExtracted.mobileNumber,
-        secondaryMobileNumber: aiExtracted.secondaryMobileNumber,
-        designation: aiExtracted.designation,
+        companyName: sanitized.companyName || '',
+        countryCode: sanitized.countryCode || '',
+        mobileNumber: sanitized.mobileNumber || '',
+        secondaryMobileNumber: sanitized.secondaryMobileNumber || '',
+        designation: sanitized.designation || '',
+        city: sanitized.city || '',
+        country: sanitized.country || '',
+        address: sanitized.address || '',
+        ccCompanyName: ccCompanyName || '',
       },
     });
   } catch (error: unknown) {
@@ -358,14 +392,11 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// Looks up actual Google Account name from Gmail headers and People API
 async function resolveActualGoogleName({
   gmail,
-  oauth2Client,
   email,
 }: {
   gmail: ReturnType<typeof google.gmail>;
-  oauth2Client: InstanceType<typeof google.auth.OAuth2>;
   email: string;
 }): Promise<{ firstName: string; lastName: string }> {
   const targetEmail = email.trim().toLowerCase();
@@ -414,7 +445,6 @@ async function resolveActualGoogleName({
   return { firstName: '', lastName: '' };
 }
 
-// Convert string / array into clean email array
 function normalizeEmailList(input: unknown): string[] {
   if (!input) return [];
   if (Array.isArray(input)) {
@@ -433,7 +463,6 @@ function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
-// RFC 2822 / RFC 2046 MIME builder supporting single-part and multipart attachments
 function buildRawEmailWithAttachments({
   from,
   to,
@@ -471,26 +500,21 @@ function buildRawEmailWithAttachments({
     headers.push(`References: ${inReplyTo}`);
   }
 
-  // RFC 2047 encoded subject
   const utf8Subject = `=?utf-8?B?${Buffer.from(subject, 'utf-8').toString('base64')}?=`;
   headers.push(`Subject: ${utf8Subject}`);
   headers.push('MIME-Version: 1.0');
 
-  // Case A: With Attachments (multipart/mixed)
   if (attachments && attachments.length > 0) {
     const boundary = `__RKD_EXTRACTOR_BOUNDARY_${Date.now()}__`;
     headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
 
     const parts: string[] = [];
-
-    // Part 1: HTML Body
     parts.push(`--${boundary}`);
     parts.push('Content-Type: text/html; charset=utf-8');
     parts.push('Content-Transfer-Encoding: base64');
     parts.push('');
     parts.push(Buffer.from(htmlBody, 'utf-8').toString('base64'));
 
-    // Part 2+: Attachments
     for (const att of attachments) {
       const cleanBase64 = att.base64Data.replace(/^data:.*?;base64,/, '').trim();
       const safeFilename = (att.filename || 'attachment').replace(/[^\w.-]/g, '_');
@@ -514,7 +538,6 @@ function buildRawEmailWithAttachments({
       .replace(/=+$/, '');
   }
 
-  // Case B: Simple HTML Email (No attachments)
   headers.push('Content-Type: text/html; charset=utf-8');
   headers.push('Content-Transfer-Encoding: base64');
 
@@ -533,139 +556,4 @@ function formatAttachmentSize(bytes: number): string {
   if (bytes < 1024) return bytes + ' B';
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-}
-
-async function logToSheets({
-  oauth2Client,
-  firstName,
-  lastName,
-  emailTo,
-  ccEmails,
-  bccEmails,
-  signature,
-  companyName,
-  countryCode,
-  mobileNumber,
-  secondaryMobileNumber,
-  designation,
-  subject,
-  messageBody,
-  attachments,
-  sentAt,
-  senderEmail,
-  messageId,
-  attachmentLink,
-}: {
-  oauth2Client: InstanceType<typeof google.auth.OAuth2>;
-  firstName: string;
-  lastName: string;
-  emailTo: string;
-  ccEmails: string;
-  bccEmails: string;
-  signature: string;
-  companyName: string;
-  countryCode: string;
-  mobileNumber: string;
-  secondaryMobileNumber: string;
-  designation: string;
-  subject: string;
-  messageBody: string;
-  attachments: string;
-  sentAt: string;
-  senderEmail: string;
-  messageId: string;
-  attachmentLink?: string;
-}) {
-  const sheets = google.sheets({ version: 'v4', auth: oauth2Client });
-  const spreadsheetId = process.env.SPREADSHEET_ID || '1sfIboMW5CYT9v8EjbFNyx5gJhgRoXBABMwOMpLQX9XM';
-
-  // Find sheet title (default to 'Gmail' or first sheet)
-  let targetSheet = 'Gmail';
-  try {
-    const meta = await sheets.spreadsheets.get({ spreadsheetId });
-    const sheetsList = meta.data.sheets || [];
-    const gmailSheet = sheetsList.find(
-      (s) => s.properties?.title?.toLowerCase() === 'gmail'
-    );
-    if (gmailSheet && gmailSheet.properties?.title) {
-      targetSheet = gmailSheet.properties.title;
-    } else if (sheetsList[0]?.properties?.title) {
-      targetSheet = sheetsList[0].properties.title;
-    }
-  } catch (err) {
-    console.warn('Could not inspect sheet metadata, falling back to Gmail:', err);
-  }
-
-  // Ensure header row exists up to Column R (18 columns)
-  try {
-    const headerCheck = await sheets.spreadsheets.values.get({
-      spreadsheetId,
-      range: `${targetSheet}!A1:R1`,
-    });
-
-    const headerValues = headerCheck.data.values?.[0];
-    if (!headerValues || headerValues.length < 18) {
-      await sheets.spreadsheets.values.update({
-        spreadsheetId,
-        range: `${targetSheet}!A1:R1`,
-        valueInputOption: 'USER_ENTERED',
-        requestBody: {
-          values: [
-            [
-              'First Name',
-              'Last Name',
-              'Email ID',
-              'CC Email ID',
-              'BCC Email ID',
-              'Signature',
-              'Company Name',
-              'Country Code',
-              'Mobile Number',
-              'Secondary Mobile Number',
-              'Designation',
-              'Subject',
-              'Message',
-              'Attachments',
-              'Sent At',
-              'Email ID',
-              'Mail ID',
-              'Attachement Link',
-            ],
-          ],
-        },
-      });
-    }
-  } catch (hErr) {
-    console.warn('Header ensure notice:', hErr);
-  }
-
-  // Append data row (Col A to R)
-  await sheets.spreadsheets.values.append({
-    spreadsheetId,
-    range: `${targetSheet}!A:R`,
-    valueInputOption: 'USER_ENTERED',
-    insertDataOption: 'INSERT_ROWS',
-    requestBody: {
-      values: [[
-        firstName || '',
-        lastName || '',
-        emailTo || '',
-        ccEmails || '',
-        bccEmails || '',
-        signature || '',
-        companyName || '',
-        countryCode || '',
-        mobileNumber || '',
-        secondaryMobileNumber || '',
-        designation || '',
-        subject || '',
-        messageBody || '',
-        attachments || '',
-        `'${sentAt}`,
-        senderEmail || '',
-        messageId || '',
-        attachmentLink || '',
-      ]],
-    },
-  });
 }

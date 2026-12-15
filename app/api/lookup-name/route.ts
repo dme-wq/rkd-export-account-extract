@@ -4,7 +4,7 @@ import { authOptions } from '@/app/api/auth/[...nextauth]/route';
 import { google } from 'googleapis';
 import { getGoogleOAuth2Client } from '@/lib/googleAuth';
 import { extractNameFromEmail } from '@/lib/nameExtractor';
-import { extractCompanyFromEmailDomain } from '@/lib/companyExtractor';
+import { researchCompanyDomain } from '@/lib/companyExtractor';
 
 export async function GET(req: NextRequest) {
   try {
@@ -123,14 +123,25 @@ export async function GET(req: NextRequest) {
       };
     }
 
-    // 4. Extract Corporate Company Name from Email Domain
+    // 4. Extract Corporate Company Name & Location from Email Domain
     let companyInfo = {
       isCompanyEmail: false,
       companyName: '',
       domain: '',
+      city: '',
+      country: '',
+      address: '',
     };
     try {
-      companyInfo = await extractCompanyFromEmailDomain(email);
+      const researched = await researchCompanyDomain(email);
+      companyInfo = {
+        isCompanyEmail: researched.isCompanyEmail,
+        companyName: researched.companyName,
+        domain: researched.domain,
+        city: researched.city,
+        country: researched.country,
+        address: researched.address,
+      };
     } catch (compErr) {
       console.warn('Company lookup error:', compErr);
     }
@@ -145,6 +156,9 @@ export async function GET(req: NextRequest) {
       isCompanyEmail: companyInfo.isCompanyEmail,
       companyName: companyInfo.companyName,
       domain: companyInfo.domain,
+      city: companyInfo.city,
+      country: companyInfo.country,
+      address: companyInfo.address,
     });
   } catch (error: unknown) {
     console.error('Lookup name error:', error);

@@ -183,7 +183,14 @@ function parseGmailMessage(m: any, userEmail: string, targetEmail: string, index
   let signature: string | undefined = undefined;
   if (!isFromMe) {
     const rawSig = extractSignatureFromReply(rawBody);
-    if (rawSig && !isSenderSignature({ signatureText: rawSig, senderEmail: userEmail })) {
+    if (
+      rawSig &&
+      !isSenderSignature({
+        signatureText: rawSig,
+        senderEmail: userEmail,
+        recipientEmail: targetEmail,
+      })
+    ) {
       signature = rawSig;
     }
   }
