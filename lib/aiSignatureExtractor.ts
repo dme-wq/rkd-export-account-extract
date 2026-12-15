@@ -157,7 +157,7 @@ Rules:
 }
 
 const DESIGNATION_REGEX =
-  /\b(managing\s+director|executive\s+director|director|chief\s+\w+\s+officer|ceo|cto|cfo|coo|cmo|cio|founder|co-founder|owner|proprietor|president|vice\s+president|vp|avp|general\s+manager|assistant\s+manager|senior\s+manager|manager|head\s+of\s+[\w\s&]+|head|team\s+lead|lead|executive|officer|specialist|consultant|engineer|developer|architect|designer|analyst|associate|coordinator|supervisor)\b/i;
+  /\b(managing\s+director|executive\s+director|director|chief\s+\w+\s+officer|ceo|cto|cfo|coo|cmo|cio|founder|co-founder|owner|proprietor|president|vice\s+president|vp|avp|general\s+manager|assistant\s+manager|senior\s+manager|manager|head\s+of\s+[\w\s&]+|head|team\s+lead|lead|executive|officer|specialist|consultant|engineer|developer|architect|designer|analyst|data\s+analysis|business\s+analysis|associate|coordinator|supervisor)\b/i;
 
 const COMPANY_SUFFIX_REGEX =
   /\b(pvt\.?\s*ltd\.?|private\s+limited|ltd\.?|limited|llp|inc\.?|incorporated|corp\.?|corporation|enterprises|furnishings|technologies|solutions|group|industries|co\.|exports|textiles|mills|logistics|international|services|systems|studios|labs)\b/i;

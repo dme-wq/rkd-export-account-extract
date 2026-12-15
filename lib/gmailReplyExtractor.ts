@@ -77,28 +77,47 @@ export function extractBodyFromMessage(message: gmail_v1.Schema$Message): string
 
 /**
  * Removes quoted replies (including multi-line wrapped Gmail "On ... wrote:" headers)
+ * while preserving any signature block placed BELOW a ">" quoted section.
  */
 export function stripQuotedReplies(rawText: string): string {
   const lines = rawText.split(/\r?\n/);
   const cleanLines: string[] = [];
+  let i = 0;
 
-  for (let i = 0; i < lines.length; i++) {
+  while (i < lines.length) {
     const trimmed = lines[i].trim();
     const nextTrimmed = (lines[i + 1] || '').trim();
 
-    if (trimmed.startsWith('>')) continue;
+    // Gmail quote header: single-line "On ... wrote:" or 2-line wrapped "On ...\nwrote:"
+    const isSingleLineQuoteHeader = /^on\s+.+wrote:\s*$/i.test(trimmed);
+    const isTwoLineQuoteHeader =
+      /^on\s+.+(am|pm|\d{4}|<[^>]+@[^>]+>|at\s+\d)\s*$/i.test(trimmed) &&
+      /^.*wrote:\s*$/i.test(nextTrimmed);
 
-    // Single-line Gmail quote: "On Tue, Dec 15, 2026 at 2:23 PM Lucky Saini <dme@rkd.in> wrote:"
-    if (/^on\s+.+wrote:\s*$/i.test(trimmed)) break;
+    if (isSingleLineQuoteHeader || isTwoLineQuoteHeader) {
+      let j = isTwoLineQuoteHeader ? i + 2 : i + 1;
 
-    // Two-line wrapped Gmail quote:
-    // Line i:   "On Tue, Dec 15, 2026 at 2:23 PM Lucky Saini <dme@rkd.in>"
-    // Line i+1: "wrote:"
-    if (
-      /^on\s+.+(am|pm|\d{4}|<[^>]+@[^>]+>)\s*$/i.test(trimmed) &&
-      /^.*wrote:\s*$/i.test(nextTrimmed)
-    ) {
+      while (j < lines.length && !lines[j].trim()) {
+        j++;
+      }
+
+      // If quoted email uses ">" prefixes, skip only the ">" block so any trailing
+      // signature placed after the quote (e.g. "--\nName...") is preserved.
+      if (j < lines.length && lines[j].trim().startsWith('>')) {
+        while (j < lines.length && (lines[j].trim().startsWith('>') || !lines[j].trim())) {
+          j++;
+        }
+        i = j;
+        continue;
+      }
+
+      // Unquoted inline quote: stop here
       break;
+    }
+
+    if (trimmed.startsWith('>')) {
+      i++;
+      continue;
     }
 
     // Outlook / Apple Mail header quotes
@@ -112,6 +131,7 @@ export function stripQuotedReplies(rawText: string): string {
     if (/^-{2,}\s*(forwarded|original)\s+message\s*-{2,}$/i.test(trimmed)) break;
 
     cleanLines.push(lines[i]);
+    i++;
   }
 
   return cleanLines.join('\n').trim();

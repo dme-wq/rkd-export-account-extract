@@ -363,7 +363,8 @@ export function extractLocationHeuristic(text: string, domain = ''): {
   const proseRejectRegex =
     /(copyright|all rights reserved|privacy policy|terms of|cookie|is a .*company|specializing in|manufacturing|established in|we are|our mission|leading supplier|exporter)/i;
 
-  for (const line of lines) {
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
     if (
       line.length > 12 &&
       line.length < 200 &&
@@ -371,9 +372,24 @@ export function extractLocationHeuristic(text: string, domain = ''): {
       addressKeywords.test(line) &&
       !proseRejectRegex.test(line)
     ) {
-      address = line
+      let combined = line
         .replace(/^(address|office|regd\.?\s*office|head\s*office)\s*[:-]\s*/i, '')
         .trim();
+      // Merge immediate continuation line (e.g. "Haryana, India") when address wraps after a comma
+      const nextLine = (lines[idx + 1] || '').trim();
+      if (
+        nextLine &&
+        nextLine.length <= 60 &&
+        !nextLine.includes('@') &&
+        !/\d{7,}/.test(nextLine) &&
+        (combined.endsWith(',') ||
+          /\b(india|usa|uk|haryana|delhi|maharashtra|karnataka|punjab|gujarat|uttar pradesh|rajasthan|tamil nadu)\b/i.test(
+            nextLine
+          ))
+      ) {
+        combined = `${combined.replace(/,\s*$/, '')}, ${nextLine}`;
+      }
+      address = combined;
       break;
     }
   }

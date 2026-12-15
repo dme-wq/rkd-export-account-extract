@@ -116,6 +116,8 @@ export function SentLog({ records, loading, onRefresh, onComposeClick, onUseTemp
       return;
     }
 
+    let autoSyncedThisModal = false;
+
     const fetchThread = async (silent = false) => {
       if (!silent) {
         setLoadingThread(true);
@@ -138,6 +140,22 @@ export function SentLog({ records, loading, onRefresh, onComposeClick, onUseTemp
             setReplyThreadId(data.threadId || '');
             if (data.latestReply?.messageIdHeader) {
               setReplyInReplyTo(data.latestReply.messageIdHeader);
+            }
+            // If WebApp sees a reply that isn't fully synced in Google Sheets yet, sync Sheets immediately
+            const needsSheetSync =
+              !selectedEmail.signature ||
+              selectedEmail.signature.includes('💬') ||
+              !selectedEmail.designation;
+            if (data.hasReply && needsSheetSync && !autoSyncedThisModal) {
+              autoSyncedThisModal = true;
+              fetch('/api/sync-replies?quick=true', { method: 'POST' })
+                .then((syncRes) => (syncRes.ok ? syncRes.json() : null))
+                .then((syncData) => {
+                  if (syncData?.updatedCount > 0) {
+                    onRefresh();
+                  }
+                })
+                .catch(() => {});
             }
           }
         }

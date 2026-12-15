@@ -1,8 +1,8 @@
 /**
  * Signature & Contact Data Validator
- * Ensures sender's own personal signature, phone numbers, or quoted footer
- * NEVER leak into recipient lead columns, while preserving legitimate recipient
- * signatures even when sender and recipient share the same corporate domain.
+ * Prevents the WebApp sender's own leaked outgoing footer (e.g. Data Management Expert / IT | RKD Furnishings)
+ * from polluting external lead rows, while preserving genuine recipient reply signatures
+ * (including same-company colleagues or self-testing accounts).
  */
 
 import { extractDomainFromEmail, isFreeEmailProvider } from './companyExtractor';
@@ -31,13 +31,12 @@ function sharesCorporateDomain(senderEmail?: string, recipientEmail?: string): b
 }
 
 /**
- * Checks if a given text or signature belongs specifically to the sender / current user
- * rather than the recipient.
+ * Checks if a given text or signature is specifically the WebApp sender's leaked outgoing footer
+ * rather than a recipient's own reply signature.
  */
 export function isSenderSignature({
   signatureText,
   senderEmail,
-  senderName,
   recipientEmail,
 }: {
   signatureText: string;
@@ -50,8 +49,7 @@ export function isSenderSignature({
   const digitsOnly = signatureText.replace(/\D/g, '');
   const cleanRecipientEmail = (recipientEmail || '').toLowerCase().trim();
 
-  // If the signature explicitly contains the recipient's own email address (and it differs from sender),
-  // it belongs to the recipient.
+  // If signature explicitly carries recipient's own email (and differs from sender), it's the recipient's signature.
   if (
     cleanRecipientEmail &&
     senderEmail &&
@@ -61,50 +59,21 @@ export function isSenderSignature({
     return false;
   }
 
-  // 1. Check sender's unique email
-  if (senderEmail && senderEmail.trim()) {
-    const cleanEmail = senderEmail.toLowerCase().trim();
-    if (lower.includes(cleanEmail)) return true;
-    const prefix = cleanEmail.split('@')[0];
-    if (prefix.length >= 5 && lower.includes(prefix) && (!cleanRecipientEmail || !cleanRecipientEmail.includes(prefix))) {
-      return true;
-    }
-  }
+  // Exact markers of the WebApp's outgoing signature template (DEFAULT_RKD_SIGNATURE)
+  if (lower.includes('data management expert')) return true;
+  if (lower.includes('it | rkd furnishings')) return true;
 
-  // 2. Check sender's specific phone numbers
-  if (KNOWN_SENDER_PHONES.some((p) => digitsOnly.includes(p))) {
+  // Both sender dual-numbers together in the same block unambiguously identify the leaked WebApp footer
+  if (KNOWN_SENDER_PHONES.every((p) => digitsOnly.includes(p))) {
     return true;
-  }
-
-  // 3. Check sender's exact name + role combination
-  if (senderName && senderName.trim().length >= 4) {
-    const sName = senderName.toLowerCase().trim();
-    if (lower.includes(sName) && (!cleanRecipientEmail || sName !== cleanRecipientEmail.split('@')[0])) {
-      return true;
-    }
-  }
-  if (lower.includes('lucky saini') || lower.includes('data management expert')) {
-    return true;
-  }
-
-  // 4. Only block sender organization keywords if recipient is on a DIFFERENT domain
-  if (!sharesCorporateDomain(senderEmail, recipientEmail)) {
-    const senderOrgKeywords = [
-      'it | rkd furnishings',
-      'rkd furnishings',
-      'rkd-furnishings',
-      'www.rkd.in',
-    ];
-    for (const kw of senderOrgKeywords) {
-      if (lower.includes(kw)) return true;
-    }
   }
 
   return false;
 }
 
 /**
- * Sanitizes lead / recipient data to guarantee sender personal details never leak into the sheet.
+ * Sanitizes lead / recipient data to guarantee the WebApp's leaked outgoing footer
+ * never pollutes recipient fields, while keeping data extracted from a valid reply signature.
  */
 export function sanitizeRecipientData<T extends ContactDetails>(
   data: T,
@@ -114,8 +83,19 @@ export function sanitizeRecipientData<T extends ContactDetails>(
 ): T {
   const cleaned = { ...data };
   const sameDomain = sharesCorporateDomain(senderEmail, recipientEmail);
+  const hasRealReplySignature = Boolean(
+    cleaned.signature &&
+      cleaned.signature.trim() &&
+      !cleaned.signature.includes('💬') &&
+      !isSenderSignature({
+        signatureText: cleaned.signature,
+        senderEmail,
+        senderName,
+        recipientEmail,
+      })
+  );
 
-  // 1. If signature belongs to sender, discard it
+  // 1. If signature matches the WebApp sender's leaked footer, discard it
   if (
     cleaned.signature &&
     isSenderSignature({
@@ -128,41 +108,38 @@ export function sanitizeRecipientData<T extends ContactDetails>(
     cleaned.signature = '';
   }
 
-  // 2. Only discard sender's company name if recipient is NOT from the same corporate domain
-  if (cleaned.companyName && !sameDomain) {
-    const compLower = cleaned.companyName.toLowerCase();
-    if (
-      compLower.includes('rkd furnishings') ||
-      compLower.includes('rkd.in') ||
-      compLower === 'rkd' ||
-      compLower === 'rk furnishings' ||
-      compLower.includes('rk dyeing') ||
-      compLower.includes('rkdyeing')
-    ) {
-      cleaned.companyName = '';
+  // 2. Only block sender's org/phones if there is NO genuine reply signature from the recipient
+  if (!hasRealReplySignature && !sameDomain) {
+    if (cleaned.companyName) {
+      const compLower = cleaned.companyName.toLowerCase();
+      if (
+        compLower.includes('it | rkd furnishings') ||
+        compLower === 'rkd'
+      ) {
+        cleaned.companyName = '';
+      }
+    }
+
+    if (cleaned.mobileNumber) {
+      const digits = cleaned.mobileNumber.replace(/\D/g, '');
+      if (KNOWN_SENDER_PHONES.some((d) => digits.includes(d))) {
+        cleaned.mobileNumber = '';
+      }
+    }
+    if (cleaned.secondaryMobileNumber) {
+      const digits = cleaned.secondaryMobileNumber.replace(/\D/g, '');
+      if (KNOWN_SENDER_PHONES.some((d) => digits.includes(d))) {
+        cleaned.secondaryMobileNumber = '';
+      }
     }
   }
 
-  // 3. If mobile matches sender's personal numbers, discard it
-  if (cleaned.mobileNumber) {
-    const digits = cleaned.mobileNumber.replace(/\D/g, '');
-    if (KNOWN_SENDER_PHONES.some((d) => digits.includes(d))) {
-      cleaned.mobileNumber = '';
-    }
-  }
-  if (cleaned.secondaryMobileNumber) {
-    const digits = cleaned.secondaryMobileNumber.replace(/\D/g, '');
-    if (KNOWN_SENDER_PHONES.some((d) => digits.includes(d))) {
-      cleaned.secondaryMobileNumber = '';
-    }
-  }
-
-  // 4. If no mobile number exists, clear country code unless country was explicitly extracted
+  // 3. If no mobile number exists, clear country code
   if (!cleaned.mobileNumber && !cleaned.secondaryMobileNumber) {
     cleaned.countryCode = '';
   }
 
-  // 5. If designation matches sender's specific role ("Data Management Expert") and recipient is external
+  // 4. Never allow the WebApp sender's specific role ("Data Management Expert") to leak
   if (cleaned.designation && !sameDomain) {
     const desLower = cleaned.designation.toLowerCase();
     if (desLower.includes('data management expert')) {
